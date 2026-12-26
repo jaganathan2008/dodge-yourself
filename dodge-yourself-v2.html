@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dodge Yourself</title>
+<meta name="claude:search" content="Dodge Yourself is a one-finger arcade game. Players drag to collect stars, and each star creates an echo that repeats the route taken to reach it. It has levels, faster red echoes, a freeze power-up, sound and a best score.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eff6f4;--ink:#0f2e2e}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0c2424;--ink:#e6f4f1}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0c2424;--ink:#e6f4f1}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Fredoka,system-ui,sans-serif;text-align:center}
+main{max-width:420px;margin:0 auto;padding:12px}
+header,.bar{display:flex;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:1.7rem}
+.bar{font-size:1.15rem;margin:8px 4px}
+.stage{position:relative}
+canvas{display:block;width:100%;aspect-ratio:3/4;border-radius:20px;touch-action:none}
+.panel{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:12px;padding:20px;border-radius:20px;background:rgba(6,28,28,.88);color:#e6f4f1;font-size:1.1rem}
+.panel i{font-style:normal;margin-right:6px}
+.big{font-size:1.5rem}
+button{font:700 1.1rem Fredoka,system-ui,sans-serif;border:0;border-radius:999px;padding:12px 28px;background:#ff7a59;color:#2b0d05;cursor:pointer}
+#mute{font-size:.9rem;padding:8px 14px}
+button:focus-visible{outline:3px solid #ffd166;outline-offset:2px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Dodge Yourself</h1><button id="mute">Sound on</button></header>
+<div class="bar"><span>Score <b id="score">0</b></span><span>Level <b id="level">1</b></span><span>Best <b id="best">0</b></span></div>
+<div class="stage">
+<canvas id="c" aria-label="Game area. Drag or use arrow keys to move."></canvas>
+<div id="menu" class="panel">
+<b class="big">Your past is chasing you</b>
+<span><i style="color:#ffd166">★</i>Drag anywhere to grab stars</span>
+<span><i style="color:#bff0e4">●</i>Dodge your own echoes</span>
+<span><i style="color:#ff5d73">●</i>Red echoes are twice as fast</span>
+<span><i style="color:#7cc8ff">❄</i>Freeze them for 4 seconds</span>
+<button id="play">Play</button>
+</div>
+<div id="over" class="panel" role="status" hidden><b id="msg" class="big"></b><button id="revive">Revive</button><button id="again">Try again</button></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),x=c.getContext('2d');
+const W=360,H=480,d=Math.min(devicePixelRatio||1,3);
+c.width=W*d;c.height=H*d;x.scale(d,d);
+const BG=['#123b3b','#1f2f55','#3a2650','#4a2a2f','#24401f'];
+let p,goal,path,echoes,star,ice,revived,pops,bits,ac;
+let stars=0,score=0,frozen=0,shake=0,best=0,state='menu',last=null,muted=false;
+try{best=+localStorage.getItem('dy-best')||0}catch(e){}
+
+function beep(f,t,type='sine',to=f){
+  if(muted)return;
+  try{
+    ac=ac||new AudioContext();ac.resume();
+    const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime;
+    o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+t);
+    g.gain.setValueAtTime(.1,n);g.gain.exponentialRampToValueAtTime(.001,n+t);
+    o.connect(g).connect(ac.destination);o.start(n);o.stop(n+t);
+  }catch(e){}
+}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const at=e=>{const n=e.path.length-1,t=n?e.age%(2*n):0;return e.path[t<=n?t:2*n-t]};
+const spot=()=>{let q;do q={x:24+Math.random()*(W-48),y:24+Math.random()*(H-48)};while(dist(q,p)<120);return q};
+const level=()=>1+Math.floor(stars/5);
+function hud(){$('score').textContent=score;$('best').textContent=best;$('level').textContent=level()}
+function say(text,color){pops.push({x:p.x,y:p.y-22-pops.length*16,t:45,text,color})}
+function burst(q,color){for(let i=0;i<14;i++)bits.push({x:q.x,y:q.y,dx:Math.random()*4-2,dy:Math.random()*4-2,t:30,color})}
+
+function start(){
+  p={x:W/2,y:H/2};goal={...p};path=[{...p}];echoes=[];pops=[];bits=[];
+  score=stars=frozen=shake=0;ice=null;revived=false;state='ready';star=spot();
+  $('menu').hidden=$('over').hidden=true;hud();beep(440,.15,'triangle',880);
+}
+function move(dx,dy){
+  if(state!=='ready'&&state!=='play')return;
+  state='play';
+  goal.x=Math.max(10,Math.min(W-10,goal.x+dx));
+  goal.y=Math.max(10,Math.min(H-10,goal.y+dy));
+}
+c.onpointerdown=e=>{last=e;c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(!last)return;const k=W/c.clientWidth*1.3;move((e.clientX-last.clientX)*k,(e.clientY-last.clientY)*k);last=e};
+c.onpointerup=c.onpointercancel=()=>last=null;
+onkeydown=e=>{const k={ArrowLeft:[-30,0],ArrowRight:[30,0],ArrowUp:[0,-30],ArrowDown:[0,30]}[e.key];if(k){e.preventDefault();move(...k)}};
+
+function die(){
+  state='dead';shake=18;beep(300,.4,'sawtooth',60);
+  const record=score>best;
+  if(record){best=score;try{localStorage.setItem('dy-best',best)}catch(e){}}
+  $('msg').textContent=record?`New best: ${score}!`:`Caught! Score ${score}`;
+  $('revive').hidden=revived;hud();
+  setTimeout(()=>$('over').hidden=false,450);
+}
+function step(){
+  if(state!=='play')return;
+  const gap=dist(goal,p);
+  if(gap>1){const s=Math.min(1,6/gap);p.x+=(goal.x-p.x)*s;p.y+=(goal.y-p.y)*s;path.push({...p})}
+  if(frozen)frozen--;
+  for(const e of echoes){
+    if(e.wait){e.wait--;continue}
+    if(frozen)continue;
+    e.age+=e.fast?2:1;
+    const r=dist(p,at(e));
+    if(r<17){die();return}
+    if(r>44)e.near=false;
+    else if(r<32&&!e.near){e.near=true;score+=5;say('Close! +5','#ffd166');beep(1200,.05,'square')}
+  }
+  if(dist(p,star)<22){
+    stars++;
+    const gain=10*level();score+=gain;say('+'+gain,'#bff0e4');
+    burst(star,'#ffd166');beep(660+stars%5*110,.12,'triangle',1320);
+    echoes.push({path,age:0,wait:60,fast:stars%4===0});
+    path=[{...p}];star=spot();
+    if(stars%5===0){say('Level '+level(),'#ffffff');beep(523,.35,'sine',1046)}
+    if(stars%6===3)ice=spot();
+  }
+  if(ice&&dist(p,ice)<22){burst(ice,'#7cc8ff');ice=null;frozen=240;say('Frozen!','#7cc8ff');beep(1400,.35,'sine',500)}
+  hud();
+}
+function dot(q,r,color){x.fillStyle=color;x.beginPath();x.arc(q.x,q.y,r,0,7);x.fill()}
+function text(t,px,py,size,color){x.fillStyle=color;x.font=`700 ${size}px Fredoka,sans-serif`;x.textAlign='center';x.textBaseline='middle';x.fillText(t,px,py)}
+function draw(){
+  x.save();
+  if(shake){shake--;x.translate(Math.random()*shake-shake/2,Math.random()*shake-shake/2)}
+  x.fillStyle=BG[(level()-1)%BG.length];x.fillRect(-20,-20,W+40,H+40);
+  if(state!=='menu'){
+    for(const e of echoes){
+      const color=frozen?'#7cc8ff':e.fast?'#ff5d73':'#bff0e4';
+      x.globalAlpha=.14;x.strokeStyle=color;x.lineWidth=2;x.beginPath();e.path.forEach(q=>x.lineTo(q.x,q.y));x.stroke();
+      x.globalAlpha=e.wait||frozen>60||frozen%16>7?.4:1;
+      dot(at(e),9,color);
+    }
+    x.globalAlpha=1;
+    text('★',star.x,star.y,30,'#ffd166');
+    if(ice)text('❄',ice.x,ice.y,28,'#7cc8ff');
+    dot(p,14,'rgba(255,122,89,.3)');dot(p,9,'#ff7a59');
+    bits=bits.filter(b=>b.t-->0);
+    for(const b of bits){b.x+=b.dx;b.y+=b.dy;x.globalAlpha=b.t/30;dot(b,3,b.color)}
+    pops=pops.filter(m=>m.t-->0);
+    for(const m of pops){m.y-=.5;x.globalAlpha=Math.min(1,m.t/20);text(m.text,m.x,m.y,16,m.color)}
+    x.globalAlpha=1;
+    if(state==='ready')text('Drag to move',W/2,H/2+44,20,'#e6f4f1');
+  }
+  x.restore();
+}
+$('play').onclick=$('again').onclick=start;
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Sound off':'Sound on'};
+$('revive').onclick=()=>{
+  // A rewarded ad goes here once the platform's ad code is added.
+  revived=true;
+  echoes=echoes.slice(Math.ceil(echoes.length/2));
+  echoes.forEach(e=>e.wait=90);
+  goal={...p};frozen=0;state='ready';$('over').hidden=true;
+};
+let prev=0,acc=0;
+function loop(t){
+  acc+=Math.min(100,t-prev);prev=t;
+  while(acc>=1000/60){step();acc-=1000/60}
+  draw();requestAnimationFrame(loop);
+}
+$('best').textContent=best;
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
